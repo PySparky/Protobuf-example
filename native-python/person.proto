@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package tutorial;
+
+// Nested type
+message Address {
+  string line1 = 1;
+  string city = 2;
+  string country = 3;
+}
+
+// Main message
+message Person {
+  string id = 1;
+  string name = 2;
+  int32 age = 3;
+  Address home = 4;
+  repeated string emails = 5;
+  map<string, string> tags = 6;
+}

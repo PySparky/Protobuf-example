@@ -1,0 +1,44 @@
+[tools]
+python = "3.11.18"
+java = "temurin-17.0.21.1+2"
+uv = "0.13.10"
+"aqua:protocolbuffers/protobuf/protoc" = "29.6"
+
+[tasks.setup]
+description = "Restore the locked Python development environment"
+run = "uv sync --locked"
+
+[tasks.generate]
+description = "Regenerate the descriptor set and Python message module"
+run = "bash scripts/generate_protobuf.sh --write"
+
+[tasks.generate-check]
+description = "Check generated files against the pinned compiler"
+run = "bash scripts/generate_protobuf.sh --check"
+
+[tasks.test]
+description = "Run the synthetic local Spark and generated-Python examples"
+run = "uv run --locked pytest"
+
+[tasks.lint]
+description = "Check Python source with Ruff"
+run = "uv run --locked ruff check ."
+
+[tasks.format-check]
+description = "Check Ruff formatting without changing files"
+run = "uv run --locked ruff format --check ."
+
+[tasks.license-check]
+description = "Check MIT metadata and file-level third-party license scope"
+run = "uv run --locked python scripts/check_license_scope.py"
+
+[tasks.check]
+description = "Run generation, tests, style, and license checks"
+depends = ["setup"]
+run = [
+  "bash scripts/generate_protobuf.sh --check",
+  "uv run --locked pytest",
+  "uv run --locked ruff check .",
+  "uv run --locked ruff format --check .",
+  "uv run --locked python scripts/check_license_scope.py",
+]

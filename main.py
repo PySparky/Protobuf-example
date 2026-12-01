@@ -1,45 +1,46 @@
-import pyspark
+"""Run a synthetic, local PySpark Protobuf round trip."""
 
-print(pyspark.version.__version__)
+from pathlib import Path
 
-
-from pyspark.sql import SparkSession
-from pyspark.sql.functions import struct
-from pyspark.sql.protobuf.functions import to_protobuf, from_protobuf
-from pyspark.sql import types as T
+from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
+from pyspark.sql import types as T
+from pyspark.sql.protobuf.functions import from_protobuf, to_protobuf
 
-from pyspark.sql import SparkSession
+# Spark 3.5.8 documents the external module with Scala binary version 2.12.
+SPARK_PROTOBUF_COORDINATE = "org.apache.spark:spark-protobuf_2.12:3.5.8"
+MESSAGE_NAME = "tutorial.Person"
+DESCRIPTOR_PATH = Path(__file__).resolve().with_name("person.desc")
 
-
-# Create SparkSession with Protobuf JAR
-spark = (
-    SparkSession.builder.appName("Protobuf Example")
-    .config("spark.jars.packages", "org.apache.spark:spark-protobuf_2.13:4.0.0")
-    .getOrCreate()
+PERSON_SCHEMA = T.StructType(
+    [
+        T.StructField("id", T.StringType(), nullable=False),
+        T.StructField("name", T.StringType(), nullable=True),
+        T.StructField("age", T.IntegerType(), nullable=True),
+        T.StructField(
+            "home",
+            T.StructType(
+                [
+                    T.StructField("line1", T.StringType(), nullable=True),
+                    T.StructField("city", T.StringType(), nullable=True),
+                    T.StructField("country", T.StringType(), nullable=True),
+                ]
+            ),
+            nullable=True,
+        ),
+        T.StructField("emails", T.ArrayType(T.StringType()), nullable=True),
+        T.StructField("tags", T.MapType(T.StringType(), T.StringType()), nullable=True),
+    ]
 )
 
-
-person_schema = T.StructType([
-    T.StructField("id", T.StringType(), False),
-    T.StructField("name", T.StringType(), True),
-    T.StructField("age", T.IntegerType(), True),
-    T.StructField("home", T.StructType([
-        T.StructField("line1", T.StringType(), True),
-        T.StructField("city", T.StringType(), True),
-        T.StructField("country", T.StringType(), True),
-    ]), True),
-    T.StructField("emails", T.ArrayType(T.StringType()), True),
-    T.StructField("tags", T.MapType(T.StringType(), T.StringType()), True),
-])
-rows = [
+SYNTHETIC_ROWS = [
     {
         "id": "p1",
         "name": "Alice",
         "age": 30,
         "home": {"line1": "1 King St", "city": "London", "country": "UK"},
-        "emails": ["alice@ex.com", "a@work.com"],
-        "tags": {"role": "engineer", "dept": "data"}
+        "emails": ["alice@example.test", "a.work@example.test"],
+        "tags": {"role": "engineer", "team": "data"},
     },
     {
         "id": "p2",
@@ -47,72 +48,57 @@ rows = [
         "age": 28,
         "home": {"line1": "5 Queen Rd", "city": "Leeds", "country": "UK"},
         "emails": [],
-        "tags": {}
+        "tags": {},
     },
 ]
 
-df = spark.createDataFrame(rows, schema=person_schema)
 
-# to_protobuf expects a single struct column.
-# If your data has multiple columns, wrap them into a struct first:
-df_struct = df.select(F.struct(*df.columns).alias("person"))
-
-BIN_COL = "person_bin"
-DESC = "./person.desc"   # <-- update this path
-
-df_encoded = df_struct.select(
-    to_protobuf(F.col("person"), "tutorial.Person", DESC).alias(BIN_COL)
-)
-
-df_encoded.show(truncate=False)
-# The column is binary (bytes) — ready to store to Kafka/S3/etc.
-
-df_decoded = df_encoded.select(
-    from_protobuf(F.col(BIN_COL), "tutorial.Person", DESC).alias("person")
-)
-
-df_roundtrip = df_decoded.select("person.*")
-df_roundtrip.show(truncate=False)
-df_roundtrip.printSchema()
+def create_synthetic_people(spark: SparkSession) -> DataFrame:
+    """Create two deterministic rows using the schema from ``person.proto``."""
+    return spark.createDataFrame(SYNTHETIC_ROWS, schema=PERSON_SCHEMA)
 
 
+def round_trip_people(
+    people: DataFrame, descriptor_path: str | Path = DESCRIPTOR_PATH
+) -> DataFrame:
+    """Encode each row as Protobuf bytes, then decode it back to a struct."""
+    person_struct = people.select(F.struct(*people.columns).alias("person"))
+    encoded = person_struct.select(
+        to_protobuf(F.col("person"), MESSAGE_NAME, str(descriptor_path)).alias(
+            "payload"
+        )
+    )
+    decoded = encoded.select(
+        from_protobuf(F.col("payload"), MESSAGE_NAME, str(descriptor_path)).alias(
+            "person"
+        )
+    )
+    return decoded.select("person.*")
 
 
-# kdf = (spark.read
-#        .format("kafka")
-#        .option("kafka.bootstrap.servers", "broker:9092")
-#        .option("subscribe", "people")
-#        .load())
-
-# decoded = kdf.select(
-#     from_protobuf(F.col("value"), "tutorial.Person", DESC).alias("person")
-# ).select("person.*")
-
-
-# encoded = df.select(F.struct(*df.columns).alias("person")) \
-#     .select(to_protobuf("person", "tutorial.Person", DESC).alias("value"))
-
-# (encoded
-#  .write
-#  .format("kafka")
-#  .option("kafka.bootstrap.servers", "broker:9092")
-#  .option("topic", "people")
-#  .save())
-
-# # Write bytes to Parquet (binary column)
-# df_encoded.write.mode("overwrite").parquet("/tmp/people_protobuf")
-
-# # Later, read and decode
-# bdf = spark.read.parquet("/tmp/people_protobuf")
-# decoded = bdf.select(from_protobuf(F.col(BIN_COL), "tutorial.Person", DESC).alias("person")).select("person.*")
+def create_local_spark_session(*, ivy_cache: str | Path | None = None) -> SparkSession:
+    """Create a local Spark session with the version-matched Protobuf connector."""
+    builder = (
+        SparkSession.builder.master("local[1]")
+        .appName("PySparky Protobuf Example")
+        .config("spark.jars.packages", SPARK_PROTOBUF_COORDINATE)
+        .config("spark.sql.shuffle.partitions", "1")
+        .config("spark.sql.session.timeZone", "UTC")
+    )
+    if ivy_cache is not None:
+        builder = builder.config("spark.jars.ivy", str(ivy_cache))
+    return builder.getOrCreate()
 
 
-# # 8) Options you can pass (use when needed)
-# decoded = df_encoded.select(
-#     from_protobuf(
-#         F.col(BIN_COL),
-#         "tutorial.Person",
-#         DESC,
-#         {"ignoreUnknownFields": "true"}
-#     ).alias("person")
-# )
+def main() -> None:
+    spark = create_local_spark_session()
+    try:
+        round_trip_people(create_synthetic_people(spark)).orderBy("id").show(
+            truncate=False
+        )
+    finally:
+        spark.stop()
+
+
+if __name__ == "__main__":
+    main()

@@ -56,6 +56,10 @@ grant under its upstream CC0-1.0 provenance, as documented in
 
 ## Project metadata
 
+The repository-level `AGENTS.md` is original operating guidance based on
+PySparky issue #11 and the owner's one-board decision. It does not alter the
+notebook's Apache-2.0 terms or the `.gitignore` CC0-1.0 scope.
+
 `pyproject.toml` records MIT for the non-packaged development project and
 includes `LICENSE`; `tool.uv.package = false` prevents this example repository
 from being treated as a Python distribution. No wheel, sdist, or PyPI release

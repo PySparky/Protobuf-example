@@ -1,0 +1,59 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  spark-tests:
+    name: Python ${{ matrix.python }} / Spark 3.5.8
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10.22", "3.11.18"]
+    env:
+      PYTHON_VERSION: ${{ matrix.python }}
+      JAVA_VERSION: temurin-17.0.21.1+2
+      UV_VERSION: "0.13.10"
+      PROTOC_VERSION: "29.6"
+      SPARK_LOCAL_IP: 127.0.0.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4
+        with:
+          version: 2026.11.14
+          install: false
+          working_directory: .
+      - name: Install the pinned runtimes and compiler
+        run: |
+          mise install \
+            "python@${PYTHON_VERSION}" \
+            "java@${JAVA_VERSION}" \
+            "uv@${UV_VERSION}" \
+            "aqua:protocolbuffers/protobuf/protoc@${PROTOC_VERSION}"
+          mise exec \
+            "python@${PYTHON_VERSION}" \
+            "java@${JAVA_VERSION}" \
+            "uv@${UV_VERSION}" \
+            "aqua:protocolbuffers/protobuf/protoc@${PROTOC_VERSION}" \
+            -- python --version
+          mise exec "aqua:protocolbuffers/protobuf/protoc@${PROTOC_VERSION}" -- protoc --version
+          mise exec "java@${JAVA_VERSION}" -- java -version
+      - name: Check generated Protobuf files
+        run: mise exec "aqua:protocolbuffers/protobuf/protoc@${PROTOC_VERSION}" -- bash scripts/generate_protobuf.sh --check
+      - name: Sync locked dependencies
+        run: mise exec "python@${PYTHON_VERSION}" "java@${JAVA_VERSION}" "uv@${UV_VERSION}" -- uv sync --locked
+      - name: Run synthetic tests and style checks
+        run: |
+          tools=("python@${PYTHON_VERSION}" "java@${JAVA_VERSION}" "uv@${UV_VERSION}")
+          mise exec "${tools[@]}" -- uv run --locked pytest
+          mise exec "${tools[@]}" -- uv run --locked ruff check .
+          mise exec "${tools[@]}" -- uv run --locked ruff format --check .
